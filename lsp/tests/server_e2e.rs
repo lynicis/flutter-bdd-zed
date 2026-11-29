@@ -123,21 +123,22 @@ impl Client {
             if remaining.is_zero() {
                 return false;
             }
-            match self.rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            match self
+                .rx
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            {
                 Ok(message) => self.messages.push(message),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
             }
         }
     }
-
 }
 
 /// Latest published diagnostics for a document suffix, if any were published.
 fn diagnostics_for(messages: &[Value], suffix: &str) -> Option<Vec<Value>> {
     messages.iter().rev().find_map(|message| {
-        if message.get("method").and_then(Value::as_str)
-            != Some("textDocument/publishDiagnostics")
+        if message.get("method").and_then(Value::as_str) != Some("textDocument/publishDiagnostics")
         {
             return None;
         }
@@ -175,10 +176,8 @@ fn fixtures_copy() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "flutter-bdd-e2e-{}-{unique}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("flutter-bdd-e2e-{}-{unique}", std::process::id()));
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
         &root,
@@ -218,11 +217,15 @@ fn drives_diagnostics_definition_and_quick_fix() {
     let init = init.get("result").expect("initialize result");
     assert_eq!(init["serverInfo"]["name"], "flutter-bdd");
     assert_eq!(init["capabilities"]["definitionProvider"], true);
-    assert_eq!(init["capabilities"]["textDocumentSync"], 1);
-    assert!(init["capabilities"]["codeActionProvider"]["codeActionKinds"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("quickfix")));
+    assert_eq!(init["capabilities"]["textDocumentSync"]["change"], 1);
+    assert_eq!(init["capabilities"]["textDocumentSync"]["openClose"], true);
+    assert_eq!(init["capabilities"]["textDocumentSync"]["save"], true);
+    assert!(
+        init["capabilities"]["codeActionProvider"]["codeActionKinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("quickfix"))
+    );
 
     client.notify("initialized", json!({}));
 
@@ -252,8 +255,10 @@ fn drives_diagnostics_definition_and_quick_fix() {
 
     // basic.feature has one unresolved step.
     open(&mut client, &fixtures, "test/basic.feature");
-    assert!(client.wait_for(|messages| diagnostics_for(messages, "basic.feature")
-        .is_some_and(|diagnostics| !diagnostics.is_empty())));
+    assert!(
+        client.wait_for(|messages| diagnostics_for(messages, "basic.feature")
+            .is_some_and(|diagnostics| !diagnostics.is_empty()))
+    );
     let diagnostics = diagnostics_for(&client.messages, "basic.feature").unwrap();
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
@@ -313,6 +318,8 @@ fn drives_diagnostics_definition_and_quick_fix() {
     assert_eq!(actions[0]["kind"], "quickfix");
     let creates = actions[0]["edit"]["documentChanges"].as_array().unwrap();
     assert_eq!(creates[0]["kind"], "create");
+    // No `ignoreIfExists`: a target created after the action must fail to create.
+    assert!(creates[0].get("options").is_none());
     assert!(
         creates[0]["uri"]
             .as_str()
@@ -340,8 +347,10 @@ fn drives_diagnostics_definition_and_quick_fix() {
         }),
     );
     assert_eq!(actions.get("result").unwrap(), &json!([]));
-    assert!(client.wait_for(|messages| diagnostics_for(messages, "basic.feature")
-        .is_some_and(|diagnostics| diagnostics.is_empty())));
+    assert!(
+        client.wait_for(|messages| diagnostics_for(messages, "basic.feature")
+            .is_some_and(|diagnostics| diagnostics.is_empty()))
+    );
 
     // Closing the document clears its diagnostics (a new publication, not the
     // empty one from the stale-index check above).
@@ -350,18 +359,19 @@ fn drives_diagnostics_definition_and_quick_fix() {
         "textDocument/didClose",
         json!({ "textDocument": { "uri": file_uri(&fixtures.join("test/basic.feature")) } }),
     );
-    assert!(client.wait_for(|messages| messages[before_close..].iter().any(|message| {
-        message.get("method").and_then(Value::as_str)
-            == Some("textDocument/publishDiagnostics")
-            && message
-                .pointer("/params/uri")
-                .and_then(Value::as_str)
-                .is_some_and(|uri| uri.ends_with("basic.feature"))
-            && message
-                .pointer("/params/diagnostics")
-                .and_then(Value::as_array)
-                .is_some_and(|diagnostics| diagnostics.is_empty())
-    })));
+    assert!(
+        client.wait_for(|messages| messages[before_close..].iter().any(|message| {
+            message.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
+                && message
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .is_some_and(|uri| uri.ends_with("basic.feature"))
+                && message
+                    .pointer("/params/diagnostics")
+                    .and_then(Value::as_array)
+                    .is_some_and(|diagnostics| diagnostics.is_empty())
+        }))
+    );
 
     // shutdown/exit must actually terminate: the connection is dropped before
     // joining the io threads.

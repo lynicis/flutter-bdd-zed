@@ -1,5 +1,6 @@
-//! Port of flutter-bdd's Zed language server (`zed/server/src/lsp.ts`):
 //! JSON-RPC over stdio via `lsp-server`, all payloads as raw JSON values.
+//! Capabilities advertise full sync with save notifications, and every open
+//! feature is republished after a shared index rebuild.
 //!
 //! Supported:
 //!   - textDocument/publishDiagnostics  (unresolved-step warnings)
@@ -20,7 +21,9 @@ use crate::bdd_options::{default_options, BddOptions};
 use crate::feature_parser::parse_steps;
 use crate::naming::scaffold_step_dart;
 use crate::step_index::StepIndex;
-use crate::step_resolver::{resolve_step, step_definition_location, unresolved_steps, StepResolution};
+use crate::step_resolver::{
+    resolve_step, step_definition_location, unresolved_steps, StepResolution,
+};
 
 const SERVER_NAME: &str = "flutter-bdd";
 const SECTION: &str = "bddWidgetTestHelper";
@@ -95,7 +98,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         initialize_id,
         json!({
             "capabilities": {
-                "textDocumentSync": 1, // full
+                // Full sync, and save notifications so the index rebuilds on save.
+                "textDocumentSync": { "openClose": true, "change": 1, "save": true },
                 "definitionProvider": true,
                 "codeActionProvider": { "codeActionKinds": ["quickfix"] },
             },
@@ -156,12 +160,11 @@ impl Server {
         )));
     }
 
-    fn run(&mut self, connection: &Connection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        loop {
-            let msg = match connection.receiver.recv() {
-                Ok(msg) => msg,
-                Err(_) => break,
-            };
+    fn run(
+        &mut self,
+        connection: &Connection,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        while let Ok(msg) = connection.receiver.recv() {
             match msg {
                 Message::Request(request) => {
                     if connection.handle_shutdown(&request)? {
@@ -223,9 +226,10 @@ impl Server {
                     .to_string();
                 self.documents.insert(uri.clone(), text);
                 // ponytail: no file watcher — rebuild on open/save; add
-                // didChangeWatchedFiles if stale diagnoses show up.
+                // didChangeWatchedFiles if stale diagnoses show up. The rebuild
+                // is shared, so every open feature is republished.
                 self.index.rebuild();
-                self.publish_diagnostics(connection, &uri);
+                self.publish_all(connection);
             }
             "textDocument/didChange" => {
                 let uri = doc_uri(&params).to_string();
@@ -249,7 +253,7 @@ impl Server {
                     self.documents.insert(uri.clone(), text.to_string());
                 }
                 self.index.rebuild();
-                self.publish_diagnostics(connection, &uri);
+                self.publish_all(connection);
             }
             "textDocument/didClose" => {
                 let uri = doc_uri(&params).to_string();
@@ -299,9 +303,7 @@ impl Server {
 
     fn code_action(&mut self, connection: &Connection, params: &Value) -> Value {
         let uri = doc_uri(params).to_string();
-        let start_line = params
-            .pointer("/range/start/line")
-            .and_then(Value::as_u64);
+        let start_line = params.pointer("/range/start/line").and_then(Value::as_u64);
         let end_line = params.pointer("/range/end/line").and_then(Value::as_u64);
         let diagnostics = self.diagnostics_of(&uri);
         let text = self.documents.get(&uri).cloned().unwrap_or_default();
@@ -330,8 +332,7 @@ impl Server {
             let step_diagnostics: Vec<Value> = diagnostics
                 .iter()
                 .filter(|d| {
-                    d.pointer("/range/start/line").and_then(Value::as_u64)
-                        == Some(step.line as u64)
+                    d.pointer("/range/start/line").and_then(Value::as_u64) == Some(step.line as u64)
                 })
                 .cloned()
                 .collect();
@@ -341,11 +342,10 @@ impl Server {
                 "diagnostics": step_diagnostics,
                 "edit": {
                     "documentChanges": [
-                        {
-                            "kind": "create",
-                            "uri": new_uri,
-                            "options": { "ignoreIfExists": true },
-                        },
+                        // No `ignoreIfExists`: if the file appeared since this
+                        // action was computed, creation must fail rather than
+                        // let the scaffold edit land in an existing file.
+                        { "kind": "create", "uri": new_uri },
                         {
                             "textDocument": { "uri": new_uri, "version": null },
                             "edits": [

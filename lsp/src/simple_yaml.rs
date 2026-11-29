@@ -46,10 +46,7 @@ pub fn parse_simple_yaml(text: &str) -> HashMap<String, YamlValue> {
                 let items = if inner.is_empty() {
                     Vec::new()
                 } else {
-                    inner
-                        .split(',')
-                        .map(|v| unquote(js::trim(v)))
-                        .collect()
+                    inner.split(',').map(|v| unquote(js::trim(v))).collect()
                 };
                 result.insert(key, YamlValue::List(items));
                 current_list_key = None;

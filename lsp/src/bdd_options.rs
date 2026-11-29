@@ -1,12 +1,14 @@
 //! Reads bdd_options.yaml / build.yaml the way bdd_widget_test's
 //! GeneratorOptions does (defaulting merged over included), for locating
-//! step folders and external steps. Port of flutter-bdd `src/bddOptions.ts`.
+//! step folders and external steps.
+//!
+//! build.yaml accepts both builder keys (`bdd_widget_test:` and the documented
+//! `bdd_widget_test|featureBuilder:`), matched by indentation so a sibling
+//! builder's options are never picked up. `package:` steps resolve through
+//! `package_config.json`, honouring `packageUri` and relative `rootUri` values.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use crate::js;
 use crate::simple_yaml::{parse_simple_yaml, YamlValue};
@@ -89,17 +91,68 @@ fn yaml_to_options(raw: &HashMap<String, YamlValue>) -> BddOptions {
     }
 }
 
-/// build.yaml nests the same options under builders -> bdd_widget_test -> options.
+/// build.yaml nests the same options under
+/// `builders -> bdd_widget_test[|featureBuilder] -> options`.
+///
+/// The block is matched by indentation (not by a single regex) so options that
+/// belong to a sibling builder are never mistaken for this one, and the block is
+/// dedented before it reaches the flat YAML parser.
 fn extract_build_yaml_options(build_yaml: &str) -> Option<String> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        let ws = js::ws_class();
-        Regex::new(&format!(
-            r"(?s)bdd_widget_test:.*?options:{ws}*\n((?:[ \t]+[^\n]*\n?)*)"
-        ))
-        .unwrap()
-    });
-    RE.captures(build_yaml)
-        .map(|caps| caps[1].to_string())
+    let lines = js::split_lines(build_yaml);
+    let indent = |line: &str| line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let is_builder = |trimmed: &str| {
+        trimmed.starts_with("bdd_widget_test:") || trimmed.starts_with("bdd_widget_test|")
+    };
+
+    for (i, line) in lines.iter().enumerate() {
+        if !is_builder(js::trim_start(line)) {
+            continue;
+        }
+        let builder_indent = indent(line);
+        let mut j = i + 1;
+        while j < lines.len() {
+            let candidate = lines[j];
+            if js::trim(candidate).is_empty() {
+                j += 1;
+                continue;
+            }
+            if indent(candidate) <= builder_indent {
+                break; // left the builder's block
+            }
+            if js::trim_start(candidate).starts_with("options:") {
+                let options_indent = indent(candidate);
+                let mut block: Vec<&str> = Vec::new();
+                let mut k = j + 1;
+                while k < lines.len() {
+                    let entry = lines[k];
+                    if js::trim(entry).is_empty() {
+                        block.push("");
+                        k += 1;
+                        continue;
+                    }
+                    if indent(entry) <= options_indent {
+                        break;
+                    }
+                    block.push(entry);
+                    k += 1;
+                }
+                let dedent = block
+                    .iter()
+                    .filter(|entry| !entry.is_empty())
+                    .map(|entry| indent(entry))
+                    .min()
+                    .unwrap_or(0);
+                let text = block
+                    .iter()
+                    .map(|entry| entry.get(dedent..).unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Some(text);
+            }
+            j += 1;
+        }
+    }
+    None
 }
 
 fn merge_options(a: &BddOptions, b: &BddOptions) -> BddOptions {
@@ -220,6 +273,10 @@ fn find_enclosing_dir(start: &Path, name: &str, stop_at: Option<&Path>) -> Optio
 
 /// Resolves a `package:foo/bar.dart` external step to a file path using the
 /// workspace's Dart package layout (package_config.json / lib dirs).
+///
+/// Per the package-config format, a relative `rootUri` is resolved against
+/// `package_config.json` itself, and `packageUri` (default `lib/`) selects the
+/// import directory inside the package root.
 pub fn resolve_package_uri(uri: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
     let Some(rest) = uri.strip_prefix("package:") else {
         return Some(PathBuf::from(uri));
@@ -231,27 +288,31 @@ pub fn resolve_package_uri(uri: &str, workspace_root: Option<&Path>) -> Option<P
     let pkg = &rest[..slash];
     let rel = &rest[slash + 1..];
     let root = workspace_root?;
-    // .dart_tool/package_config.json
     let config_path = root.join(".dart_tool").join("package_config.json");
     if config_path.exists() {
         if let Ok(raw) = std::fs::read_to_string(&config_path) {
             if let Ok(config) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(packages) = config.get("packages").and_then(|v| v.as_array()) {
-                    if let Some(entry) = packages
-                        .iter()
-                        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(pkg))
-                    {
-                        if let Some(root_uri) = entry.get("rootUri").and_then(|v| v.as_str()) {
-                            let package_root = if root_uri.starts_with("file://") {
-                                url::Url::parse(root_uri)
-                                    .ok()
-                                    .and_then(|url| url.to_file_path().ok())
-                            } else {
-                                Some(resolve_path(&root.join(root_uri)))
-                            };
-                            if let Some(package_root) = package_root {
-                                return Some(package_root.join("lib").join(rel));
-                            }
+                let entry =
+                    config
+                        .get("packages")
+                        .and_then(|v| v.as_array())
+                        .and_then(|packages| {
+                            packages
+                                .iter()
+                                .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(pkg))
+                        });
+                if let Some(root_uri) = entry
+                    .and_then(|entry| entry.get("rootUri"))
+                    .and_then(|v| v.as_str())
+                {
+                    let config_dir = config_path.parent().unwrap_or(root);
+                    if let Some(package_root) = resolve_uri(config_dir, root_uri) {
+                        let package_uri = entry
+                            .and_then(|entry| entry.get("packageUri"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("lib/");
+                        if let Some(import_dir) = resolve_uri(&package_root, package_uri) {
+                            return Some(import_dir.join(rel));
                         }
                     }
                 }
@@ -259,15 +320,25 @@ pub fn resolve_package_uri(uri: &str, workspace_root: Option<&Path>) -> Option<P
         }
     }
     // layout guess: <root>/<pkg>/lib/<rel> or <root>/packages/<pkg>/lib/<rel>
-    for guess in [
+    [
         root.join(pkg).join("lib").join(rel),
         root.join("packages").join(pkg).join("lib").join(rel),
-    ] {
-        if guess.exists() {
-            return Some(guess);
-        }
+    ]
+    .into_iter()
+    .find(|guess| guess.exists())
+}
+
+/// Resolves an absolute `file:` URI or a URI/path relative to `base_dir`.
+fn resolve_uri(base_dir: &Path, value: &str) -> Option<PathBuf> {
+    if value.starts_with("file://") {
+        return url::Url::parse(value).ok()?.to_file_path().ok();
     }
-    None
+    url::Url::from_directory_path(base_dir)
+        .ok()?
+        .join(value)
+        .ok()?
+        .to_file_path()
+        .ok()
 }
 
 #[cfg(test)]
@@ -275,10 +346,8 @@ mod tests {
     use super::*;
 
     fn tempdir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "flutter-bdd-options-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("flutter-bdd-options-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -291,7 +360,10 @@ mod tests {
         assert_eq!(options, default_options());
 
         raw.insert("stepFolderName".into(), YamlValue::Str("./steps".into()));
-        raw.insert("relativeToTestFolder".into(), YamlValue::Str("false".into()));
+        raw.insert(
+            "relativeToTestFolder".into(),
+            YamlValue::Str("false".into()),
+        );
         raw.insert(
             "externalSteps".into(),
             YamlValue::List(vec!["package:a/step/one.dart".into()]),
@@ -329,15 +401,63 @@ mod tests {
     }
 
     #[test]
-    fn reads_build_yaml_options() {
+    fn reads_build_yaml_options_for_the_qualified_builder_key() {
+        let build_yaml = [
+            "targets:",
+            "  $default:",
+            "    builders:",
+            "      bdd_widget_test|featureBuilder:",
+            "        options:",
+            "          stepFolderName: ./steps",
+            "          relativeToTestFolder: false",
+            "      other_builder:",
+            "        options:",
+            "          stepFolderName: ./ignored",
+        ]
+        .join("\n");
+        let block = extract_build_yaml_options(&build_yaml).unwrap();
         assert_eq!(
-            extract_build_yaml_options(
-                "targets:\n  $default:\n    builders:\n      bdd_widget_test:\n        options:\n          stepFolderName: ./step\n"
-            )
-            .as_deref(),
-            Some("          stepFolderName: ./step\n")
+            block,
+            "stepFolderName: ./steps\nrelativeToTestFolder: false"
+        );
+        let parsed = parse_simple_yaml(&block);
+        assert_eq!(
+            parsed.get("stepFolderName"),
+            Some(&YamlValue::Str("./steps".into()))
         );
         assert_eq!(extract_build_yaml_options("name: app\n"), None);
+    }
+
+    #[test]
+    fn reads_the_legacy_builder_key_too() {
+        let build_yaml =
+            "targets:\n  $default:\n    builders:\n      bdd_widget_test:\n        options:\n          externalSteps:\n            - package:a/x.dart\n";
+        let block = extract_build_yaml_options(build_yaml).unwrap();
+        assert_eq!(block.trim_end(), "externalSteps:\n  - package:a/x.dart");
+    }
+
+    #[test]
+    fn find_options_reads_build_yaml_before_defaults() {
+        let root = tempdir("build-yaml");
+        let package = root.join("app");
+        let feature = package.join("test").join("a.feature");
+        std::fs::create_dir_all(feature.parent().unwrap()).unwrap();
+        std::fs::write(
+            package.join("build.yaml"),
+            [
+                "targets:",
+                "  $default:",
+                "    builders:",
+                "      bdd_widget_test|featureBuilder:",
+                "        options:",
+                "          stepFolderName: ./steps",
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let options = find_options(&feature, Some(&root), &default_options);
+        assert_eq!(options.step_folder_name, "./steps");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -380,6 +500,51 @@ mod tests {
     }
 
     #[test]
+    fn honors_package_uri_from_package_config() {
+        let root = tempdir("package-uri");
+        let dependency = root.join("deps").join("a");
+        let source = dependency.join("src").join("one.dart");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "").unwrap();
+        std::fs::create_dir_all(root.join(".dart_tool")).unwrap();
+        let root_uri = url::Url::from_directory_path(&dependency)
+            .unwrap()
+            .to_string();
+        std::fs::write(
+            root.join(".dart_tool").join("package_config.json"),
+            format!(
+                r#"{{"configVersion":2,"packages":[{{"name":"a","rootUri":"{root_uri}","packageUri":"src/"}}]}}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_package_uri("package:a/one.dart", Some(&root)),
+            Some(source)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_relative_root_uri_against_the_config_file() {
+        let root = tempdir("relative-root");
+        let package = root.join("app");
+        let source = package.join("lib").join("one.dart");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "").unwrap();
+        std::fs::create_dir_all(package.join(".dart_tool")).unwrap();
+        std::fs::write(
+            package.join(".dart_tool").join("package_config.json"),
+            r#"{"configVersion":2,"packages":[{"name":"app","rootUri":"../","packageUri":"lib/"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_package_uri("package:app/one.dart", Some(&package)),
+            Some(source)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn resolves_package_uris_from_layout_guesses() {
         let root = tempdir("packages");
         let step = root.join("a").join("lib").join("step").join("one.dart");
@@ -389,8 +554,14 @@ mod tests {
             resolve_package_uri("package:a/step/one.dart", Some(&root)),
             Some(step)
         );
-        assert_eq!(resolve_package_uri("package:a/missing.dart", Some(&root)), None);
-        assert_eq!(resolve_package_uri("/plain/path.dart", Some(&root)), Some("/plain/path.dart".into()));
+        assert_eq!(
+            resolve_package_uri("package:a/missing.dart", Some(&root)),
+            None
+        );
+        assert_eq!(
+            resolve_package_uri("/plain/path.dart", Some(&root)),
+            Some("/plain/path.dart".into())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

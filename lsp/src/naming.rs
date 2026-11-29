@@ -1,6 +1,5 @@
-//! Faithful Rust port of flutter-bdd's `src/naming.ts`, itself a port of
-//! bdd_widget_test's step naming (`string_utils.dart`, `step_generator.dart`
-//! and the `diacritic` package's replacement map).
+//! Implements bdd_widget_test's step naming (`string_utils.dart`,
+//! `step_generator.dart` and the `diacritic` package's replacement map).
 //!
 //! Pipeline for a raw step line, e.g. `Given I see {'text'} widgets`:
 //!   1. `parse_raw_step_line`: split `{...}` parameters out of the line;
@@ -142,7 +141,8 @@ fn characters_and_numbers_regex() -> &'static Regex {
 }
 
 fn repeating_spaces_regex() -> &'static Regex {
-    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("{}+", js::ws_class())).unwrap());
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!("{}+", js::ws_class())).unwrap());
     &RE
 }
 
@@ -244,6 +244,7 @@ pub fn example_placeholders(step_line: &str) -> Vec<String> {
 
 /// Mirrors GenericStep.content: same imports, same Usage comment, same
 /// parameter typing (bool/num/String/dynamic + <placeholder> dynamics).
+/// Placeholder names are made unique against the rest of the signature.
 pub fn scaffold_step_dart(raw_line: &str, has_data_table: bool) -> String {
     let parts = parse_raw_step_line(raw_line);
     // shortcut: TS asserts a non-null identifier here; the LSP only scaffolds
@@ -255,8 +256,23 @@ pub fn scaffold_step_dart(raw_line: &str, has_data_table: bool) -> String {
     for (i, p) in params.iter().enumerate() {
         param_list.push_str(&format!(", {} param{}", generic_parameter_type(p), i + 1));
     }
-    for p in &placeholders {
-        param_list.push_str(&format!(", dynamic {p}"));
+    // Reserve every name already in the signature so a `<tester>`,
+    // `<param1>` or `<dataTable>` placeholder cannot declare a duplicate.
+    let mut used: HashSet<String> = HashSet::from(["tester".to_string()]);
+    for i in 1..=params.len() {
+        used.insert(format!("param{i}"));
+    }
+    if has_data_table {
+        used.insert("dataTable".to_string());
+    }
+    for placeholder in &placeholders {
+        let mut name = placeholder.clone();
+        let mut suffix = 2;
+        while !used.insert(name.clone()) {
+            name = format!("{placeholder}_{suffix}");
+            suffix += 1;
+        }
+        param_list.push_str(&format!(", dynamic {name}"));
     }
     if has_data_table {
         param_list.push_str(", bdd.DataTable dataTable");
@@ -314,8 +330,21 @@ mod tests {
 
     #[test]
     fn maps_ascii_step_text_to_method_and_file_names() {
-        assert_eq!(step_identifier("the app is running").as_deref(), Some("theAppIsRunning"));
-        assert_eq!(get_step_filename("the app is running").as_deref(), Some("the_app_is_running"));
+        assert_eq!(
+            step_identifier("the app is running").as_deref(),
+            Some("theAppIsRunning")
+        );
+        assert_eq!(
+            get_step_filename("the app is running").as_deref(),
+            Some("the_app_is_running")
+        );
+    }
+
+    #[test]
+    fn folds_the_p_and_w_groups() {
+        assert_eq!(remove_diacritics("Ŵ"), "W");
+        assert_eq!(remove_diacritics("ṔṖƤ"), "PPP");
+        assert_eq!(remove_diacritics("ṕṗƥ"), "ppp");
     }
 
     #[test]
@@ -341,10 +370,19 @@ mod tests {
 
     #[test]
     fn splits_parameters_out_of_the_step_name() {
-        assert_eq!(step_identifier("I see {'0'} text").as_deref(), Some("iSeeText"));
-        assert_eq!(get_step_filename("I see {'0'} text").as_deref(), Some("i_see_text"));
+        assert_eq!(
+            step_identifier("I see {'0'} text").as_deref(),
+            Some("iSeeText")
+        );
+        assert_eq!(
+            get_step_filename("I see {'0'} text").as_deref(),
+            Some("i_see_text")
+        );
         assert_eq!(parse("I see {1} users"), vec!["I see  users", "1"]);
-        assert_eq!(step_identifier("I see {1} users").as_deref(), Some("iSeeUsers"));
+        assert_eq!(
+            step_identifier("I see {1} users").as_deref(),
+            Some("iSeeUsers")
+        );
         assert_eq!(
             step_identifier("the price is {3.14} dollars").as_deref(),
             Some("thePriceIsDollars")
@@ -383,19 +421,28 @@ mod tests {
 
     #[test]
     fn handles_turkish_step_text() {
-        assert_eq!(step_identifier("uygulama çalışıyor").as_deref(), Some("uygulamaCalisiyor"));
+        assert_eq!(
+            step_identifier("uygulama çalışıyor").as_deref(),
+            Some("uygulamaCalisiyor")
+        );
         assert_eq!(
             get_step_filename("uygulama çalışıyor").as_deref(),
             Some("uygulama_calisiyor")
         );
-        assert_eq!(step_identifier("Özellik başlıyor").as_deref(), Some("ozellikBasliyor"));
+        assert_eq!(
+            step_identifier("Özellik başlıyor").as_deref(),
+            Some("ozellikBasliyor")
+        );
     }
 
     #[test]
     fn camelizes_and_underscores_like_string_utils() {
         assert_eq!(camelize("The_app_is_running"), "theAppIsRunning");
         assert_eq!(underscore("theAppIsRunning"), "the_app_is_running");
-        assert_eq!(underscore("theScreenMatchesGolden"), "the_screen_matches_golden");
+        assert_eq!(
+            underscore("theScreenMatchesGolden"),
+            "the_screen_matches_golden"
+        );
     }
 
     #[test]
@@ -420,6 +467,16 @@ mod tests {
              }\n"
         );
         assert!(!dart.contains("data_table"));
+    }
+
+    #[test]
+    fn scaffold_parameter_names_stay_unique() {
+        let dart = scaffold_step_dart("I count <tester> cucumbers", false);
+        assert!(dart.contains("WidgetTester tester, dynamic tester_2) async"));
+        let dart = scaffold_step_dart("I see {'x'} of <param1>", false);
+        assert!(dart.contains("String param1, dynamic param1_2) async"));
+        let dart = scaffold_step_dart("I see <dataTable> rows", true);
+        assert!(dart.contains("dynamic dataTable_2, bdd.DataTable dataTable) async"));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! (LSP positions are UTF-16 code units).
 
 /// JavaScript `\s` as a regex character class body (without the brackets).
-pub(crate) const WS_CLASS: &str = r"\t-\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+pub(crate) const WS_CLASS: &str =
+    r"\t-\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
 
 /// JavaScript `\s` as a ready-to-use regex character class.
 pub(crate) fn ws_class() -> String {
@@ -13,16 +14,14 @@ pub(crate) fn ws_class() -> String {
 pub(crate) fn is_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -53,6 +52,11 @@ pub(crate) fn slice_from_utf16(s: &str, utf16_start: usize) -> &str {
         units += ch.len_utf16();
     }
     ""
+}
+
+/// Final path component of a `package:` URI or path (either separator).
+pub(crate) fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// `text.split(/\r?\n/)`.

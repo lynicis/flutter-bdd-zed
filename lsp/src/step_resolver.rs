@@ -217,7 +217,12 @@ mod tests {
     fn unnamed_steps_are_reported() {
         let root = tempdir("unnamed");
         let feature = root.join("test").join("a.feature");
-        let text = ["Feature: f", "  Scenario: s", "    Given アプリが起動している"].join("\n");
+        let text = [
+            "Feature: f",
+            "  Scenario: s",
+            "    Given アプリが起動している",
+        ]
+        .join("\n");
         let mut index = StepIndex::new(Some(root.clone()), Box::new(default_options));
         let diagnostics = unresolved_steps(&text, &feature, &mut index);
         assert_eq!(diagnostics.len(), 1);

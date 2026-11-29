@@ -78,6 +78,14 @@ same as the `bdd_widget_test` settings in the VS Code tooling
 ```
 
 `bdd_options.yaml` / `build.yaml` options take precedence over these settings.
+Both builder keys are accepted (`bdd_widget_test:` and the documented
+`bdd_widget_test|featureBuilder:`), and `package:` external steps are resolved
+through `.dart_tool/package_config.json` (honouring `packageUri` and relative
+`rootUri` values).
+
+Feature files in any Gherkin dialect work via a `# language: xx` header;
+keywords without a trailing space (Chinese, Japanese, Korean) are matched as
+written, and `*` is accepted in every dialect.
 
 To use a custom server build instead of the downloaded binary:
 
