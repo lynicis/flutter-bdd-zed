@@ -1,0 +1,15 @@
+id = "flutter-bdd"
+name = "Flutter BDD"
+version = "0.1.0"
+schema_version = 1
+authors = ["Emre Sırmalı <me@lynicis.dev>"]
+description = "Flutter BDD (bdd_widget_test): step diagnostics, go-to-definition and step scaffolding for Gherkin feature files"
+repository = "https://github.com/lynicis/flutter-bdd-zed"
+
+[language_servers.flutter-bdd]
+name = "Flutter BDD LSP"
+languages = ["Gherkin"]
+
+[grammars.gherkin]
+repository = "https://github.com/alistairstead/tree-sitter-gherkin"
+commit = "ce7dca2734edc690479bb7639fe494668cf7399a"
