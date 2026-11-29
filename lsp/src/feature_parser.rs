@@ -3,10 +3,10 @@
 //! effective keyword for And/But inheritance, and ignores steps inside
 //! comments, docstrings and Examples tables.
 //!
-//! Port of flutter-bdd `src/featureParser.ts`. Multilingual support mirrors
-//! cucumber_gherkin's builtin dialects: a `# language: xx` header selects the
-//! dialect; keywords are matched with their trailing space, `*` is a step in
-//! every language.
+//! Multilingual support follows the Gherkin dialects: a `# language: xx` header
+//! selects the dialect, keyword spellings are matched exactly as the table
+//! stores them (space-less CJK keywords included), and `*` is a step in every
+//! language and inherits the previous step's keyword.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -40,17 +40,14 @@ static DIALECTS: LazyLock<HashMap<String, Dialect>> =
     LazyLock::new(|| serde_json::from_str(include_str!("dialects.json")).expect("dialects.json"));
 
 static FALLBACK_DIALECT: LazyLock<Dialect> = LazyLock::new(|| {
-    DIALECTS
-        .get("en")
-        .cloned()
-        .unwrap_or_else(|| Dialect {
-            given: vec!["Given ".into()],
-            when: vec!["When ".into()],
-            then: vec!["Then ".into()],
-            and: vec!["And ".into()],
-            but: vec!["But ".into()],
-            ..Dialect::default()
-        })
+    DIALECTS.get("en").cloned().unwrap_or_else(|| Dialect {
+        given: vec!["Given ".into()],
+        when: vec!["When ".into()],
+        then: vec!["Then ".into()],
+        and: vec!["And ".into()],
+        but: vec!["But ".into()],
+        ..Dialect::default()
+    })
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,23 +189,28 @@ fn match_step(
     }
     let indent = js::utf16_len(line) - js::utf16_len(trimmed);
 
-    // Longest matching keyword wins, so `Eğer ki` beats `Eğer`.
+    // Longest matching keyword wins, so `Eğer ki` beats `Eğer`. Spellings are
+    // matched verbatim: dialects that write a keyword without a trailing space
+    // (Chinese, Japanese, Korean) mean it that way.
     let mut best: Option<(StepKeyword, String)> = None;
     for (keyword, spellings) in keywords {
         for spelling in spellings.iter() {
-            let with_space = if spelling.ends_with(' ') {
-                spelling.clone()
-            } else {
-                format!("{spelling} ")
-            };
-            if trimmed.starts_with(&with_space)
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, current)| js::utf16_len(&with_space) > js::utf16_len(current))
+            if spelling.is_empty() || !trimmed.starts_with(spelling.as_str()) {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_none_or(|(_, current)| js::utf16_len(spelling) > js::utf16_len(current))
             {
-                best = Some((*keyword, with_space));
+                best = Some((*keyword, spelling.clone()));
             }
         }
+    }
+    // `* ` is a step in every dialect, including those whose table omits it.
+    // The trailing space is part of the keyword: `**Important**` in a feature
+    // description is prose, not a step.
+    if best.is_none() && trimmed.starts_with("* ") {
+        best = Some((StepKeyword::Given, "* ".to_string()));
     }
     let (keyword, spelling) = best?;
     let keyword_text = js::trim_end(&spelling).to_string();
@@ -220,8 +222,9 @@ fn match_step(
     let text_start = indent
         + js::utf16_len(&spelling)
         + (js::utf16_len(rest) - js::utf16_len(js::trim_start(rest)));
-    // And/But/* resolve to the effective keyword of the previous step.
-    let effective = if (keyword == StepKeyword::And || keyword == StepKeyword::But)
+    // And/But and the `*` wildcard resolve to the previous step's keyword.
+    let is_wildcard = js::trim_end(&spelling) == "*";
+    let effective = if (keyword == StepKeyword::And || keyword == StepKeyword::But || is_wildcard)
         && previous_effective.is_some()
     {
         previous_effective.unwrap_or(keyword)
@@ -251,8 +254,16 @@ pub fn with_data_tables(steps: Vec<ParsedStep>, contents: &str) -> Vec<ParsedSte
         .into_iter()
         .map(|mut s| {
             let mut j = s.line + 1;
-            while j < lines.len() && js::trim(lines[j]).is_empty() {
-                j += 1;
+            loop {
+                while j < lines.len() && js::trim(lines[j]).is_empty() {
+                    j += 1;
+                }
+                // A comment between the step and its table does not detach it.
+                if j < lines.len() && js::trim_start(lines[j]).starts_with('#') {
+                    j += 1;
+                    continue;
+                }
+                break;
             }
             s.has_data_table = j < lines.len() && js::trim_start(lines[j]).starts_with('|');
             s
@@ -423,6 +434,65 @@ mod tests {
             vec!["given", "given"]
         );
         assert_eq!(steps[1].keyword_text, "*");
+    }
+
+    #[test]
+    fn matches_space_less_dialect_keywords() {
+        let doc = [
+            "# language: ja",
+            "機能: f",
+            "  シナリオ: s",
+            "    前提アプリが動く",
+        ]
+        .join("\n");
+        let steps = parse_feature(&doc).0;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].text, "アプリが動く");
+        assert_eq!(steps[0].keyword_text, "前提");
+        assert_eq!(steps[0].keyword.as_str(), "given");
+    }
+
+    #[test]
+    fn wildcard_works_even_where_the_dialect_omits_it() {
+        // Slovenian has no `* ` entry in its keyword lists.
+        let doc = ["# language: sl", "Funkcionalnost: f", "  * app is running"].join("\n");
+        let steps = parse_feature(&doc).0;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].keyword_text, "*");
+        assert_eq!(steps[0].keyword.as_str(), "given");
+    }
+
+    #[test]
+    fn wildcard_inherits_the_previous_keyword() {
+        let doc = [
+            "Feature: f",
+            "  Scenario: s",
+            "    When a",
+            "    * b",
+            "    And c",
+        ]
+        .join("\n");
+        assert_eq!(keywords(&doc), vec!["when", "when", "when"]);
+    }
+
+    #[test]
+    fn wildcard_needs_its_trailing_space() {
+        let doc = ["Feature: f", "  **Important** prose", "  Scenario: s"].join("\n");
+        assert!(parse_feature(&doc).0.is_empty());
+    }
+
+    #[test]
+    fn comments_do_not_detach_data_tables() {
+        let doc = [
+            "Feature: f",
+            "  Scenario: s",
+            "    Given users exist",
+            "      # the table",
+            "      | name |",
+        ]
+        .join("\n");
+        let steps = with_data_tables(parse_feature(&doc).0, &doc);
+        assert!(steps[0].has_data_table);
     }
 
     #[test]

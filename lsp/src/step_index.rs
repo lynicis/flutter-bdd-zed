@@ -4,9 +4,9 @@
 //! `get_step_filename` produces; value: absolute paths (a name may exist in
 //! several folders; nearest-to-feature wins at lookup time).
 //!
-//! Port of the LSP subset of flutter-bdd `src/stepIndex.ts` (the VS Code
-//! file-watcher/listener machinery is intentionally absent: this server
-//! rebuilds on open/save).
+//! External steps are matched on their complete file name, so `not_i_swipe.dart`
+//! never answers for `i_swipe.dart`. There is no file watcher: the index is
+//! rebuilt on open and save.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,10 +38,7 @@ pub struct StepIndex {
 }
 
 impl StepIndex {
-    pub fn new(
-        workspace_root: Option<PathBuf>,
-        get_defaults: Box<dyn Fn() -> BddOptions>,
-    ) -> Self {
+    pub fn new(workspace_root: Option<PathBuf>, get_defaults: Box<dyn Fn() -> BddOptions>) -> Self {
         Self {
             index: HashMap::new(),
             indexed_roots: Vec::new(),
@@ -71,7 +68,10 @@ impl StepIndex {
         let mut best = entries[0];
         let mut best_dist = usize::MAX;
         for entry in entries {
-            let dist = component_distance(feature_dir, entry.file_path.parent().unwrap_or(&entry.file_path));
+            let dist = component_distance(
+                feature_dir,
+                entry.file_path.parent().unwrap_or(&entry.file_path),
+            );
             if dist < best_dist {
                 best_dist = dist;
                 best = entry;
@@ -146,10 +146,12 @@ impl StepIndex {
             None => self.options_for(feature_path),
         };
         let file = format!("{file_stem}.dart");
+        // Compare the whole final component: a `not_i_swipe.dart` entry is a
+        // different step file, not a match for `i_swipe.dart`.
         let external = opts
             .external_steps
             .iter()
-            .find(|entry| entry.ends_with(&file) || entry.contains(&format!("/{file}")))?;
+            .find(|entry| js::basename(entry) == file)?;
         let resolved = resolve_package_uri(external, self.workspace_root.as_deref())?;
         if resolved.exists() {
             let function_line = find_function_line(&resolved, &camelize(file_stem));
@@ -221,7 +223,10 @@ fn function_line_regex(identifier: &str) -> Regex {
         regex::escape(identifier)
     );
     let re = Regex::new(&pattern).expect("identifier is escaped");
-    CACHE.lock().unwrap().insert(identifier.to_string(), re.clone());
+    CACHE
+        .lock()
+        .unwrap()
+        .insert(identifier.to_string(), re.clone());
     re
 }
 
@@ -242,10 +247,8 @@ mod tests {
     use super::*;
 
     fn tempdir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "flutter-bdd-index-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("flutter-bdd-index-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -294,11 +297,26 @@ mod tests {
         let mut index = StepIndex::with_defaults(Some(root.clone()));
         index.index_folder(&folder);
         index.add(&folder.join("i_see_text.dart"));
-        assert_eq!(
-            index.index.get("i_see_text.dart").map(Vec::len),
-            Some(1)
-        );
-        assert!(index.index.get("notes.txt").is_none());
+        assert_eq!(index.index.get("i_see_text.dart").map(Vec::len), Some(1));
+        assert!(!index.index.contains_key("notes.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn external_steps_require_the_exact_filename() {
+        let root = tempdir("external-exact");
+        let dependency = root.join("dep").join("lib").join("step");
+        std::fs::create_dir_all(&dependency).unwrap();
+        std::fs::write(dependency.join("not_i_swipe.dart"), "").unwrap();
+        let feature = root.join("test").join("a.feature");
+        let options = BddOptions {
+            external_steps: vec!["package:dep/step/not_i_swipe.dart".into()],
+            ..default_options()
+        };
+        let index = StepIndex::with_defaults(Some(root.clone()));
+        assert!(index
+            .find_external_step("i_swipe", &feature, Some(&options))
+            .is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 
