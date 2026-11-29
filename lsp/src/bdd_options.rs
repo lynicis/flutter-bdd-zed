@@ -112,7 +112,9 @@ fn extract_build_yaml_options(build_yaml: &str) -> Option<String> {
         let mut j = i + 1;
         while j < lines.len() {
             let candidate = lines[j];
-            if js::trim(candidate).is_empty() {
+            let candidate_trimmed = js::trim(candidate);
+            // Blank and comment-only lines are independent of indentation.
+            if candidate_trimmed.is_empty() || candidate_trimmed.starts_with('#') {
                 j += 1;
                 continue;
             }
@@ -125,8 +127,15 @@ fn extract_build_yaml_options(build_yaml: &str) -> Option<String> {
                 let mut k = j + 1;
                 while k < lines.len() {
                     let entry = lines[k];
-                    if js::trim(entry).is_empty() {
+                    let entry_trimmed = js::trim(entry);
+                    // Comments carry nothing for the flat parser; skip them
+                    // instead of letting a column-zero one end the block.
+                    if entry_trimmed.is_empty() {
                         block.push("");
+                        k += 1;
+                        continue;
+                    }
+                    if entry_trimmed.starts_with('#') {
                         k += 1;
                         continue;
                     }
@@ -275,8 +284,8 @@ fn find_enclosing_dir(start: &Path, name: &str, stop_at: Option<&Path>) -> Optio
 /// workspace's Dart package layout (package_config.json / lib dirs).
 ///
 /// Per the package-config format, a relative `rootUri` is resolved against
-/// `package_config.json` itself, and `packageUri` (default `lib/`) selects the
-/// import directory inside the package root.
+/// `package_config.json` itself, and `packageUri` selects the import directory
+/// inside the package root (an omitted `packageUri` means the root itself).
 pub fn resolve_package_uri(uri: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
     let Some(rest) = uri.strip_prefix("package:") else {
         return Some(PathBuf::from(uri));
@@ -310,7 +319,7 @@ pub fn resolve_package_uri(uri: &str, workspace_root: Option<&Path>) -> Option<P
                         let package_uri = entry
                             .and_then(|entry| entry.get("packageUri"))
                             .and_then(|v| v.as_str())
-                            .unwrap_or("lib/");
+                            .unwrap_or("");
                         if let Some(import_dir) = resolve_uri(&package_root, package_uri) {
                             return Some(import_dir.join(rel));
                         }
@@ -429,6 +438,27 @@ mod tests {
     }
 
     #[test]
+    fn comments_inside_the_options_block_do_not_end_it() {
+        let build_yaml = [
+            "targets:",
+            "  $default:",
+            "    builders:",
+            "      bdd_widget_test|featureBuilder:",
+            "        options:",
+            "# a column-zero comment",
+            "          stepFolderName: ./steps",
+            "          # an indented comment",
+            "          relativeToTestFolder: false",
+        ]
+        .join("\n");
+        let block = extract_build_yaml_options(&build_yaml).unwrap();
+        assert_eq!(
+            block.trim_end(),
+            "stepFolderName: ./steps\nrelativeToTestFolder: false"
+        );
+    }
+
+    #[test]
     fn reads_the_legacy_builder_key_too() {
         let build_yaml =
             "targets:\n  $default:\n    builders:\n      bdd_widget_test:\n        options:\n          externalSteps:\n            - package:a/x.dart\n";
@@ -515,6 +545,27 @@ mod tests {
             format!(
                 r#"{{"configVersion":2,"packages":[{{"name":"a","rootUri":"{root_uri}","packageUri":"src/"}}]}}"#
             ),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_package_uri("package:a/one.dart", Some(&root)),
+            Some(source)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn omitted_package_uri_means_the_package_root() {
+        let root = tempdir("no-package-uri");
+        let package = root.join("generated");
+        let source = package.join("one.dart");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(&source, "").unwrap();
+        std::fs::create_dir_all(root.join(".dart_tool")).unwrap();
+        let root_uri = url::Url::from_directory_path(&package).unwrap().to_string();
+        std::fs::write(
+            root.join(".dart_tool").join("package_config.json"),
+            format!(r#"{{"configVersion":2,"packages":[{{"name":"a","rootUri":"{root_uri}"}}]}}"#),
         )
         .unwrap();
         assert_eq!(

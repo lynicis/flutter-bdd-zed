@@ -206,9 +206,11 @@ fn match_step(
             }
         }
     }
-    // `*` is a step in every dialect, including those whose table omits it.
-    if best.is_none() && trimmed.starts_with('*') {
-        best = Some((StepKeyword::Given, "*".to_string()));
+    // `* ` is a step in every dialect, including those whose table omits it.
+    // The trailing space is part of the keyword: `**Important**` in a feature
+    // description is prose, not a step.
+    if best.is_none() && trimmed.starts_with("* ") {
+        best = Some((StepKeyword::Given, "* ".to_string()));
     }
     let (keyword, spelling) = best?;
     let keyword_text = js::trim_end(&spelling).to_string();
@@ -471,6 +473,12 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(keywords(&doc), vec!["when", "when", "when"]);
+    }
+
+    #[test]
+    fn wildcard_needs_its_trailing_space() {
+        let doc = ["Feature: f", "  **Important** prose", "  Scenario: s"].join("\n");
+        assert!(parse_feature(&doc).0.is_empty());
     }
 
     #[test]
