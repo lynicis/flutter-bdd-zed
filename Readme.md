@@ -10,6 +10,10 @@ repository — for step-level intelligence.
 Nothing else needs to be installed: the server binary is downloaded for your
 platform on first use.
 
+Using Cucumber? [`zed-extension-cucumber`](https://github.com/thlcodes/zed-extension-cucumber)
+covers Gherkin too — the two extensions both register the language, so install
+only one of them. See [Related extensions](#related-extensions).
+
 ## Features
 
 | Feature                                                | Supported |
@@ -52,8 +56,9 @@ Not submitted to the [Zed extension registry](https://github.com/zed-industries/
 yet.
 
 > **Conflict:** this extension registers the **Gherkin** language. Uninstall any
-> other extension that also registers Gherkin (e.g. `cucumber`, `gherkin`), so
-> only one of them is active.
+> other extension that also registers it — including
+> [`zed-extension-cucumber`](https://github.com/thlcodes/zed-extension-cucumber)
+> and the `gherkin` extension — so only one is active.
 
 ## Settings
 
@@ -113,6 +118,15 @@ To use a custom server build instead of the downloaded binary:
 cargo test --manifest-path lsp/Cargo.toml   # unit + stdio end-to-end tests
 cargo build                                  # extension shim (host target)
 ```
+
+## Related extensions
+
+- [`zed-extension-cucumber`](https://github.com/thlcodes/zed-extension-cucumber) —
+  Cucumber/Gherkin support backed by `@cucumber/language-server`. It registers
+  the same Gherkin language, so install one or the other.
+- [`lynicis/flutter-bdd`](https://github.com/lynicis/flutter-bdd) — the
+  Flutter `bdd_widget_test` editor tooling (VS Code extension and the original
+  Zed extension) whose step naming and resolution rules this server implements.
 
 ## Credits
 
